@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>좀비 자동차 탈출</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #2d3748; /* 어두운 도로 느낌 */
+            touch-action: none; /* 터치 스크롤 방지 */
+        }
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        #gameOverScreen {
+            pointer-events: auto;
+            display: none;
+            backdrop-filter: blur(5px);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 게임 캔버스 -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- UI 레이어 -->
+    <div class="ui-layer p-4">
+        <div class="flex justify-between items-start">
+            <div class="bg-gray-900 bg-opacity-75 text-white px-4 py-3 rounded-lg font-bold border-2 border-gray-700 shadow-lg flex flex-col gap-2 min-w-[150px]">
+                <div class="text-xl">점수: <span id="scoreDisplay" class="text-yellow-400">0</span></div>
+                <div class="flex items-center gap-2">
+                    <span class="text-sm text-red-400">체력:</span>
+                    <div class="flex-1 h-3 bg-gray-700 rounded-full overflow-hidden">
+                        <div id="hpBar" class="h-full bg-green-500 transition-all duration-200" style="width: 100%;"></div>
+                    </div>
+                    <span id="hpText" class="text-xs text-gray-300 w-12 text-right">100/100</span>
+                </div>
+                <div class="flex items-center gap-2 border-t border-gray-600 pt-1 mt-1">
+                    <span class="text-sm text-blue-400">필살기(Space):</span>
+                    <span id="skillText" class="text-sm text-white font-bold tracking-wide">1개 (충전중...)</span>
+                </div>
+            </div>
+            <div class="bg-gray-900 bg-opacity-75 text-gray-300 px-3 py-1 rounded-md text-sm">
+                이동: 방향키 (WASD)
+            </div>
+        </div>
+    </div>
+
+    <!-- 게임 오버 화면 -->
+    <div id="gameOverScreen" class="absolute inset-0 bg-black bg-opacity-80 flex flex-col items-center justify-center z-50">
+        <h1 class="text-5xl md:text-7xl font-extrabold text-red-500 mb-4 drop-shadow-[0_0_10px_rgba(239,68,68,0.8)]">GAME OVER</h1>
+        <p class="text-2xl text-white mb-8">최종 점수: <span id="finalScore" class="text-yellow-400 font-bold">0</span></p>
+        <button id="restartBtn" class="px-8 py-4 bg-yellow-500 hover:bg-yellow-400 text-gray-900 font-bold rounded-full text-xl shadow-[0_0_15px_rgba(234,179,8,0.5)] transition transform hover:scale-105 active:scale-95 pointer-events-auto">
+            다시 플레이
+        </button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('scoreDisplay');
+        const hpBar = document.getElementById('hpBar');
+        const hpText = document.getElementById('hpText');
+        const skillText = document.getElementById('skillText');
+        const gameOverScreen = document.getElementById('gameOverScreen');
+        const finalScore = document.getElementById('finalScore');
+        const restartBtn = document.getElementById('restartBtn');
+
+        // 캔버스 크기 맞춤
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // 게임 상태 변수
+        let gameLoopId;
+        let score = 0;
+        let isGameOver = false;
+        let lastTime = 0;
+        let skillCharges = 1; // 스킬 시작 시 1개 기본 제공
+        let skillTimer = 0;   // 10초 카운터
+        let skillEffectTimer = 0; // 스킬 사용 시 이펙트 지속 시간
+
+        // 조작 상태
+        const keys = {
+            ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false,
+            w: false, a: false, s: false, d: false
+        };
+
+        // 엔티티 배열
+        let bullets = [];
+        let zombies = [];
+        let roadMarks = [];
+
+        // 자동차 (플레이어)
+        const car = {
+            width: 50,
+            height: 80,
+            x: canvas.width / 2 - 25,
+            y: canvas.height - 150,
+            speed: 400, // 초당 이동 픽셀 (키보드용)
+            lastShotTime: 0,
+            shotInterval: 100, // 1초에 10번 = 100ms
+            hp: 100,
+            maxHp: 100
+        };
+
+        // UI 업데이트
+        function updateUI() {
+            scoreDisplay.innerText = score;
+            hpText.innerText = `${car.hp}/${car.maxHp}`;
+            const hpRatio = Math.max(0, car.hp / car.maxHp);
+            hpBar.style.width = `${hpRatio * 100}%`;
+            if (hpRatio > 0.5) hpBar.className = "h-full transition-all duration-200 bg-green-500";
+            else if (hpRatio > 0.2) hpBar.className = "h-full transition-all duration-200 bg-yellow-500";
+            else hpBar.className = "h-full transition-all duration-200 bg-red-500";
+        }
+
+        // 초기화 및 게임 시작
+        function initGame() {
+            score = 0;
+            car.hp = car.maxHp;
+            skillCharges = 1;
+            skillTimer = 0;
+            skillEffectTimer = 0;
+            updateUI();
+            isGameOver = false;
+            gameOverScreen.style.display = 'none';
+            bullets = [];
+            zombies = [];
+            roadMarks = [];
+            car.x = canvas.width / 2 - car.width / 2;
+            car.y = canvas.height - car.height - 50;
+            lastTime = performance.now();
+            
+            // 초기 도로 차선 생성
+            for(let i = 0; i < canvas.height; i += 100) {
+                roadMarks.push({ y: i });
+            }
+
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+
+        // 입력 이벤트 리스너 (키보드)
+        window.addEventListener('keydown', (e) => {
+            if (keys.hasOwnProperty(e.key)) { keys[e.key] = true; }
+            if (e.code === 'Space' && !e.repeat && !isGameOver) {
+                e.preventDefault(); // 스페이스바 화면 스크롤 방지
+                useSkill();
+            }
+        });
+        window.addEventListener('keyup', (e) => {
+            if (keys.hasOwnProperty(e.key)) keys[e.key] = false;
+        });
+
+        restartBtn.addEventListener('click', initGame);
+
+        // 스킬 사용 함수 (화면 내 모든 좀비에게 데미지 5)
+        function useSkill() {
+            if (skillCharges > 0) {
+                skillCharges--;
+                skillEffectTimer = 0.5; // 0.5초 동안 시각적 이펙트 발생
+                
+                // 화면에 있는 모든 좀비에게 데미지를 5 줍니다.
+                for (let i = zombies.length - 1; i >= 0; i--) {
+                    zombies[i].hp -= 5;
+                    zombies[i].hitTimer = 0.1; // 피격 효과 추가
+                    if (zombies[i].hp <= 0) {
+                        score += 100;
+                        car.hp = Math.min(car.maxHp, car.hp + 5); // 기존 처치와 동일하게 체력 5 회복
+                        zombies.splice(i, 1);
+                    }
+                }
+                updateUI();
+            }
+        }
+
+        // 충돌 체크 (AABB)
+        function checkCollision(rect1, rect2) {
+            return rect1.x < rect2.x + rect2.width &&
+                   rect1.x + rect1.width > rect2.x &&
+                   rect1.y < rect2.y + rect2.height &&
+                   rect1.y + rect1.height > rect2.y;
+        }
+
+        // 게임 메인 루프
+        function gameLoop(timestamp) {
+            if (isGameOver) return;
+            const deltaTime = (timestamp - lastTime) / 1000; // 초 단위 델타타임
+            lastTime = timestamp;
+
+            update(deltaTime, timestamp);
+            draw();
+
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+
+        // 상태 업데이트 로직
+        function update(dt, timestamp) {
+            // 스킬 타이머 업데이트 (15초마다 1개씩 충전)
+            skillTimer += dt;
+            if (skillTimer >= 15) {
+                skillCharges++;
+                skillTimer = 0;
+                updateUI();
+            }
+            
+            // UI에 스킬 남은 시간 실시간 소수점 표시
+            const timeLeft = Math.max(0, 15 - skillTimer).toFixed(1);
+            skillText.innerText = `${skillCharges}개 (${timeLeft}초 후 충전)`;
+
+            // 스킬 파동 이펙트 지속시간 감소
+            if (skillEffectTimer > 0) {
+                skillEffectTimer -= dt;
+            }
+
+            // 1. 도로 배경 스크롤
+            for (let i = 0; i < roadMarks.length; i++) {
+                roadMarks[i].y += 300 * dt; // 도로 스크롤 속도
+                if (roadMarks[i].y > canvas.height) {
+                    roadMarks[i].y = -100;
+                }
+            }
+
+            // 2. 플레이어(자동차) 이동
+            if (keys.ArrowLeft || keys.a) car.x -= car.speed * dt;
+            if (keys.ArrowRight || keys.d) car.x += car.speed * dt;
+            if (keys.ArrowUp || keys.w) car.y -= car.speed * dt;
+            if (keys.ArrowDown || keys.s) car.y += car.speed * dt;
+
+            // 화면 밖으로 나가지 못하게 제한
+            car.x = Math.max(0, Math.min(canvas.width - car.width, car.x));
+            car.y = Math.max(0, Math.min(canvas.height - car.height, car.y));
+
+            // 3. 총알 자동 발사 (점수에 따라 발사 속도 증가)
+            // 기본 100ms(초당 10발)에서 시작해 점수가 오를수록 최소 30ms(초당 약 33발)까지 빨라짐
+            const currentShotInterval = Math.max(30, 100 - (score * 0.01));
+            
+            if (timestamp - car.lastShotTime >= currentShotInterval) {
+                bullets.push({
+                    x: car.x + car.width / 2 - 4,
+                    y: car.y,
+                    width: 8,
+                    height: 20,
+                    speed: 1000 // 총알 속도
+                });
+                car.lastShotTime = timestamp;
+            }
+
+            // 4. 총알 이동 및 화면 밖 제거
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                bullets[i].y -= bullets[i].speed * dt;
+                if (bullets[i].y < -50) {
+                    bullets.splice(i, 1);
+                }
+            }
+
+            // 5. 좀비 스폰 (점수가 올라갈수록 더 자주 나옴)
+            // 기본 스폰율을 0.008로 대폭 낮춰 초반 난이도를 하향하고, 점수가 오를수록 최대 0.06(6%)까지 서서히 증가
+            const spawnRate = Math.min(0.06, 0.008 + (score * 0.00001)); 
+            if (Math.random() < spawnRate) {
+                // 슈퍼 좀비 확률: 기본 5%에서 시작, 점수에 따라 최대 30%까지 증가
+                const superZombieChance = Math.min(0.3, 0.05 + (score * 0.00005));
+                const isSuper = Math.random() < superZombieChance;
+
+                const zombieWidth = isSuper ? 80 : 60;
+                const zombieHeight = isSuper ? 80 : 60;
+                const hp = isSuper ? 20 : 15; // 체력 변경: 슈퍼 좀비 20, 일반 좀비 15
+                // 속도 증가: 슈퍼 좀비 60~110, 일반 좀비 80~140
+                const speed = isSuper ? 60 + Math.random() * 50 : 80 + Math.random() * 60;
+
+                zombies.push({
+                    x: Math.random() * (canvas.width - zombieWidth),
+                    y: -100,
+                    width: zombieWidth,
+                    height: zombieHeight,
+                    speed: speed,
+                    hp: hp,
+                    maxHp: hp,
+                    hitTimer: 0,
+                    isSuper: isSuper // 슈퍼 좀비 여부 저장
+                });
+            }
+
+            // 6. 좀비 이동 및 충돌 처리
+            for (let i = zombies.length - 1; i >= 0; i--) {
+                let z = zombies[i];
+                
+                // 플레이어를 향해 이동 (유도 기능)
+                const dx = (car.x + car.width / 2) - (z.x + z.width / 2);
+                const dy = (car.y + car.height / 2) - (z.y + z.height / 2);
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                
+                if (dist > 0) {
+                    z.x += (dx / dist) * z.speed * dt;
+                    z.y += (dy / dist) * z.speed * dt;
+                }
+
+                if (z.hitTimer > 0) z.hitTimer -= dt;
+
+                // 좀비와 총알 충돌
+                for (let j = bullets.length - 1; j >= 0; j--) {
+                    let b = bullets[j];
+                    if (checkCollision(z, b)) {
+                        z.hp -= 1;     // 총알 1발당 데미지 1
+                        z.hitTimer = 0.1; // 0.1초 동안 피격 깜빡임
+                        bullets.splice(j, 1); // 총알 제거
+
+                        if (z.hp <= 0) {
+                            zombies.splice(i, 1);
+                            score += 100;
+                            car.hp = Math.min(car.maxHp, car.hp + 5); // 체력 5 회복
+                            updateUI();
+                            break; // 해당 좀비 소멸 시 총알 루프 탈출
+                        }
+                    }
+                }
+
+                if (z.hp <= 0) continue; // 이미 죽은 좀비는 아래 충돌 무시
+
+                // 좀비와 자동차 충돌 (체력 감소)
+                // 판정을 살짝 관대하게 하기 위해 히트박스 축소
+                const carHitbox = { x: car.x + 5, y: car.y + 5, width: car.width - 10, height: car.height - 10 };
+                const zombieHitbox = { x: z.x + 10, y: z.y + 10, width: z.width - 20, height: z.height - 20 };
+                
+                if (checkCollision(carHitbox, zombieHitbox)) {
+                    car.hp -= 10; // 체력 10 감소
+                    updateUI();
+                    zombies.splice(i, 1); // 부딪힌 좀비 소멸
+                    
+                    if (car.hp <= 0) {
+                        gameOver();
+                    }
+                    continue;
+                }
+
+                // 화면 아래로 벗어난 좀비 제거
+                if (z.y > canvas.height + 100) {
+                    zombies.splice(i, 1);
+                }
+            }
+        }
+
+        // 그리기 로직
+        function draw() {
+            // 배경 지우기
+            ctx.fillStyle = '#2d3748';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 도로 양쪽 가장자리 노란색 실선 그리기
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(15, 0, 8, canvas.height);
+            ctx.fillRect(canvas.width - 23, 0, 8, canvas.height);
+
+            // 중앙 하얀색 점선 차선 그리기 (더 선명하게)
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+            const laneCount = 4;
+            const laneWidth = canvas.width / laneCount;
+            for (let i = 1; i < laneCount; i++) {
+                roadMarks.forEach(mark => {
+                    ctx.fillRect(i * laneWidth - 8, mark.y, 16, 80);
+                });
+            }
+
+            // 총알 그리기
+            ctx.fillStyle = '#facc15'; // 노란색 총알
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#facc15';
+            bullets.forEach(b => {
+                ctx.beginPath();
+                ctx.roundRect(b.x, b.y, b.width, b.height, 4);
+                ctx.fill();
+            });
+            ctx.shadowBlur = 0; // 초기화
+
+            // 스킬 파동(충격파) 이펙트 그리기
+            if (skillEffectTimer > 0) {
+                ctx.fillStyle = `rgba(59, 130, 246, ${skillEffectTimer * 1.5})`; // 파란색 반투명
+                ctx.beginPath();
+                // 0.5초 동안 파동의 반지름이 점점 커집니다.
+                ctx.arc(car.x + car.width / 2, car.y + car.height / 2, (0.5 - skillEffectTimer) * 2000, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 자동차 그리기 🏎️
+            ctx.fillStyle = '#3b82f6'; // 파란색 차체
+            ctx.beginPath();
+            ctx.roundRect(car.x, car.y, car.width, car.height, 10);
+            ctx.fill();
+            // 차 유리창
+            ctx.fillStyle = '#1e3a8a';
+            ctx.fillRect(car.x + 10, car.y + 15, car.width - 20, 20);
+            ctx.fillRect(car.x + 10, car.y + 50, car.width - 20, 15);
+            // 전조등
+            ctx.fillStyle = '#fef08a';
+            ctx.beginPath();
+            ctx.arc(car.x + 10, car.y + 5, 5, 0, Math.PI*2);
+            ctx.arc(car.x + car.width - 10, car.y + 5, 5, 0, Math.PI*2);
+            ctx.fill();
+
+            // 좀비 그리기 🧟
+            zombies.forEach(z => {
+                // 피격 시 빨간색, 평상시 일반 좀비는 녹색, 슈퍼 좀비는 보라색
+                if (z.hitTimer > 0) {
+                    ctx.fillStyle = '#ef4444';
+                } else {
+                    ctx.fillStyle = z.isSuper ? '#9333ea' : '#22c55e'; // 보라색(슈퍼), 녹색(일반)
+                }
+                ctx.beginPath();
+                ctx.roundRect(z.x, z.y, z.width, z.height, 8);
+                ctx.fill();
+
+                // 좀비 눈 (슈퍼 좀비는 노란 눈, 일반 좀비는 검은 눈)
+                ctx.fillStyle = z.isSuper ? '#fef08a' : '#000';
+                ctx.fillRect(z.x + 10, z.y + 20, 10, 10);
+                ctx.fillRect(z.x + z.width - 20, z.y + 20, 10, 10);
+
+                // 체력바 배경
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.fillRect(z.x, z.y - 15, z.width, 8);
+                // 체력바 현재 체력
+                const hpRatio = z.hp / z.maxHp;
+                ctx.fillStyle = hpRatio > 0.5 ? '#4ade80' : hpRatio > 0.2 ? '#facc15' : '#ef4444';
+                ctx.fillRect(z.x, z.y - 15, z.width * hpRatio, 8);
+            });
+        }
+
+        // 게임 오버 처리
+        function gameOver() {
+            isGameOver = true;
+            cancelAnimationFrame(gameLoopId);
+            finalScore.innerText = score;
+            gameOverScreen.style.display = 'flex';
+        }
+
+        // 최초 실행
+        initGame();
+    </script>
+</body>
+</html>
